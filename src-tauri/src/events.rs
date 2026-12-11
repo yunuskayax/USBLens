@@ -83,26 +83,36 @@ impl LogEvent {
     }
 }
 
-pub struct EventLog {
+/// Append-only JSON Lines file, trimmed to the newest `keep` entries once it passes `max`.
+pub struct JsonlLog<T> {
     path: PathBuf,
     lock: Mutex<()>,
+    max: usize,
+    keep: usize,
+    _t: std::marker::PhantomData<fn() -> T>,
 }
 
-impl EventLog {
+pub type EventLog = JsonlLog<LogEvent>;
+
+impl<T: Serialize + serde::de::DeserializeOwned> JsonlLog<T> {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, lock: Mutex::new(()) }
+        Self::with_limits(path, MAX_EVENTS, KEEP_EVENTS)
     }
 
-    fn read_all(&self) -> Vec<LogEvent> {
+    pub fn with_limits(path: PathBuf, max: usize, keep: usize) -> Self {
+        Self { path, lock: Mutex::new(()), max, keep, _t: std::marker::PhantomData }
+    }
+
+    fn read_all(&self) -> Vec<T> {
         let Ok(f) = std::fs::File::open(&self.path) else { return Vec::new() };
         BufReader::new(f)
             .lines()
             .map_while(Result::ok)
-            .filter_map(|l| serde_json::from_str::<LogEvent>(&l).ok())
+            .filter_map(|l| serde_json::from_str::<T>(&l).ok())
             .collect()
     }
 
-    fn write_all(&self, events: &[LogEvent]) -> Result<(), String> {
+    fn write_all(&self, events: &[T]) -> Result<(), String> {
         let tmp = self.path.with_extension("jsonl.tmp");
         {
             let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
@@ -114,33 +124,42 @@ impl EventLog {
         std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
     }
 
-    pub fn append(&self, ev: &LogEvent) -> Result<(), String> {
+    pub fn append(&self, ev: &T) -> Result<(), String> {
+        self.append_many(std::slice::from_ref(ev))
+    }
+
+    pub fn append_many(&self, items: &[T]) -> Result<(), String> {
+        if items.is_empty() {
+            return Ok(());
+        }
         let _g = self.lock.lock().map_err(|e| e.to_string())?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let line = serde_json::to_string(ev).map_err(|e| e.to_string())?;
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
             .map_err(|e| e.to_string())?;
-        writeln!(f, "{line}").map_err(|e| e.to_string())?;
+        for ev in items {
+            let line = serde_json::to_string(ev).map_err(|e| e.to_string())?;
+            writeln!(f, "{line}").map_err(|e| e.to_string())?;
+        }
         drop(f);
 
         // Cheap size check first; only re-read when the file is big.
-        let big = std::fs::metadata(&self.path).map(|m| m.len() > (MAX_EVENTS as u64) * 200).unwrap_or(false);
+        let big = std::fs::metadata(&self.path).map(|m| m.len() > (self.max as u64) * 200).unwrap_or(false);
         if big {
             let all = self.read_all();
-            if all.len() > MAX_EVENTS {
-                self.write_all(&all[all.len() - KEEP_EVENTS..])?;
+            if all.len() > self.max {
+                self.write_all(&all[all.len() - self.keep..])?;
             }
         }
         Ok(())
     }
 
     /// Newest first.
-    pub fn list(&self, limit: usize) -> Vec<LogEvent> {
+    pub fn list(&self, limit: usize) -> Vec<T> {
         let _g = self.lock.lock();
         let mut all = self.read_all();
         all.reverse();
@@ -158,7 +177,7 @@ impl EventLog {
     }
 }
 
-fn csv_cell(s: &str) -> String {
+pub fn csv_cell(s: &str) -> String {
     let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_string() };
     if s.contains([',', '"', '\n', '\r', ';']) {
         format!("\"{}\"", s.replace('"', "\"\""))

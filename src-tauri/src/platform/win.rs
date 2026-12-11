@@ -721,8 +721,8 @@ mod shell {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
-        REG_OPTION_NON_VOLATILE, REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND};
 
@@ -738,11 +738,15 @@ mod shell {
     }
 
     fn create(path: &str) -> Result<Key, String> {
+        create_in(HKEY_CURRENT_USER, path)
+    }
+
+    fn create_in(root: HKEY, path: &str) -> Result<Key, String> {
         let p = wide(path);
         let mut key: HKEY = null_mut();
         let r = unsafe {
             RegCreateKeyExW(
-                HKEY_CURRENT_USER,
+                root,
                 p.as_ptr(),
                 0,
                 null(),
@@ -772,6 +776,42 @@ mod shell {
                 v.as_ptr() as *const u8,
                 (v.len() * 2) as u32,
             )
+        };
+        if r == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(format!("RegSetValueExW = {r}"))
+        }
+    }
+
+    /// Windows' own switch: USB mass-storage volumes mount read-only (after re-plugging).
+    const WRITE_PROTECT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\StorageDevicePolicies";
+
+    pub fn write_protect() -> bool {
+        let k = wide(WRITE_PROTECT_KEY);
+        let v = wide("WriteProtect");
+        let mut data = 0u32;
+        let mut size = 4u32;
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                k.as_ptr(),
+                v.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                &mut data as *mut u32 as *mut core::ffi::c_void,
+                &mut size,
+            )
+        };
+        r == ERROR_SUCCESS && data != 0
+    }
+
+    pub fn set_write_protect(on: bool) -> Result<(), String> {
+        let key = create_in(HKEY_LOCAL_MACHINE, WRITE_PROTECT_KEY)?;
+        let name = wide("WriteProtect");
+        let value: u32 = on as u32;
+        let r = unsafe {
+            RegSetValueExW(key.0, name.as_ptr(), 0, REG_DWORD, &value as *const u32 as *const u8, 4)
         };
         if r == ERROR_SUCCESS {
             Ok(())
@@ -873,6 +913,233 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     shell::copy_text(text)
 }
 
+/// Read-only USB storage (Windows' StorageDevicePolicies\WriteProtect).
+pub fn write_protect() -> bool {
+    shell::write_protect()
+}
+
+pub fn set_write_protect(on: bool) -> Result<(), String> {
+    if !is_elevated() {
+        return Err(ERR_ADMIN.into());
+    }
+    shell::set_write_protect(on)
+}
+
 pub fn message_box(title: &str, text: &str, warning: bool) {
     shell::message(title, text, warning)
 }
+
+// ---------------------------------------------------------------- file activity & free space
+
+/// Free bytes available to the current user on `root` (e.g. `E:\`).
+pub fn free_space(root: &str) -> Option<u64> {
+    let w = wide(root);
+    let mut free = 0u64;
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut free, null_mut(), null_mut())
+    };
+    (ok != 0).then_some(free)
+}
+
+mod watch {
+    use super::wide;
+    use crate::files::{RawAction, RawChange};
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+    use std::ptr::{null, null_mut};
+    use std::sync::{Arc, Mutex};
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    /// Shared with the PnP callback: set `stop`, then wait until the watcher closed its handle.
+    struct Ctx {
+        stop: usize,
+        closed: usize,
+    }
+
+    unsafe extern "system" fn on_handle_event(
+        _h: HCMNOTIFICATION,
+        ctx: *const c_void,
+        action: CM_NOTIFY_ACTION,
+        _data: *const CM_NOTIFY_EVENT_DATA,
+        _size: u32,
+    ) -> u32 {
+        // Someone wants to eject / remove the drive: let go of our directory handle
+        // so we never block "Safely remove".
+        if !ctx.is_null()
+            && (action == CM_NOTIFY_ACTION_DEVICEQUERYREMOVE
+                || action == CM_NOTIFY_ACTION_DEVICEREMOVEPENDING
+                || action == CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE)
+        {
+            let c = &*(ctx as *const Ctx);
+            SetEvent(c.stop as HANDLE);
+            WaitForSingleObject(c.closed as HANDLE, 5000);
+        }
+        ERROR_SUCCESS
+    }
+
+    fn parse(root: &str, buf: &[u8], len: usize, out: &mut Vec<RawChange>) {
+        let mut offset = 0usize;
+        let mut pending_old: Option<String> = None;
+        loop {
+            if offset + 12 > len {
+                break;
+            }
+            // SAFETY: the buffer is DWORD-aligned and the kernel wrote `len` bytes of records.
+            let info = unsafe { &*(buf.as_ptr().add(offset) as *const FILE_NOTIFY_INFORMATION) };
+            let name_len = info.FileNameLength as usize / 2;
+            let name_ptr = unsafe { buf.as_ptr().add(offset + 12) as *const u16 };
+            if offset + 12 + name_len * 2 > len {
+                break;
+            }
+            let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name_ptr, name_len) });
+            let path = format!("{root}{name}");
+            match info.Action {
+                FILE_ACTION_ADDED => out.push(RawChange { action: RawAction::Added, path, old_path: None }),
+                FILE_ACTION_REMOVED => out.push(RawChange { action: RawAction::Removed, path, old_path: None }),
+                FILE_ACTION_MODIFIED => out.push(RawChange { action: RawAction::Modified, path, old_path: None }),
+                FILE_ACTION_RENAMED_OLD_NAME => pending_old = Some(path),
+                FILE_ACTION_RENAMED_NEW_NAME => out.push(RawChange {
+                    action: RawAction::Renamed,
+                    path,
+                    old_path: pending_old.take(),
+                }),
+                _ => {}
+            }
+            if info.NextEntryOffset == 0 {
+                break;
+            }
+            offset += info.NextEntryOffset as usize;
+        }
+    }
+
+    pub type Stopper = Box<dyn Fn() + Send + Sync>;
+
+    /// Watches `letter` ("E:") recursively. `on_changes` runs on the watcher thread,
+    /// `on_exit` once when watching ends (drive removed, ejected or stopped).
+    pub fn watch_drive(
+        letter: &str,
+        on_changes: Box<dyn Fn(Vec<RawChange>) + Send>,
+        on_exit: Box<dyn FnOnce() + Send>,
+    ) -> Result<Stopper, String> {
+        let root = format!("{}\\", letter.trim_end_matches('\\'));
+        unsafe {
+            let w = wide(&root);
+            let h = CreateFileW(
+                w.as_ptr(),
+                FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                null_mut(),
+            );
+            if h == INVALID_HANDLE_VALUE || h.is_null() {
+                return Err(format!("open {root} failed"));
+            }
+            let stop = CreateEventW(null(), 1, 0, null());
+            let closed = CreateEventW(null(), 1, 0, null());
+            let io = CreateEventW(null(), 1, 0, null());
+            if stop.is_null() || closed.is_null() || io.is_null() {
+                CloseHandle(h);
+                return Err("CreateEventW failed".into());
+            }
+            let ctx = Box::into_raw(Box::new(Ctx { stop: stop as usize, closed: closed as usize }));
+
+            let mut filter: CM_NOTIFY_FILTER = zeroed();
+            filter.cbSize = size_of::<CM_NOTIFY_FILTER>() as u32;
+            filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE;
+            filter.u.DeviceHandle.hTarget = h;
+            let mut notify: HCMNOTIFICATION = null_mut();
+            let cr = CM_Register_Notification(&filter, ctx as *const c_void, Some(on_handle_event), &mut notify);
+            if cr != CR_SUCCESS {
+                // Without this we could block ejecting the drive, so do not watch it.
+                drop(Box::from_raw(ctx));
+                CloseHandle(h);
+                CloseHandle(stop);
+                CloseHandle(closed);
+                CloseHandle(io);
+                return Err(format!("CM_Register_Notification failed: {cr}"));
+            }
+
+            // The stop event may be signalled from other threads until the watcher frees it.
+            let stop_slot = Arc::new(Mutex::new(Some(stop as usize)));
+            let slot = stop_slot.clone();
+            let (h, io, closed, notify, ctx, stop_u) = (h as usize, io as usize, closed as usize, notify as usize, ctx as usize, stop as usize);
+            std::thread::spawn(move || {
+                let h = h as HANDLE;
+                let io = io as HANDLE;
+                let stop = stop_u as HANDLE;
+                // DWORD-aligned buffer as ReadDirectoryChangesW requires.
+                let mut storage = vec![0u32; 16 * 1024];
+                let filter = FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_DIR_NAME
+                    | FILE_NOTIFY_CHANGE_SIZE
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE;
+                loop {
+                    ResetEvent(io);
+                    let mut ov: OVERLAPPED = zeroed();
+                    ov.hEvent = io;
+                    let ok = ReadDirectoryChangesW(
+                        h,
+                        storage.as_mut_ptr() as *mut c_void,
+                        (storage.len() * 4) as u32,
+                        1,
+                        filter,
+                        null_mut(),
+                        &mut ov,
+                        None,
+                    );
+                    if ok == 0 {
+                        break;
+                    }
+                    let handles = [io, stop];
+                    let w = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
+                    let mut n = 0u32;
+                    if w != WAIT_OBJECT_0 {
+                        CancelIoEx(h, &ov);
+                        GetOverlappedResult(h, &ov, &mut n, 1);
+                        break;
+                    }
+                    if GetOverlappedResult(h, &ov, &mut n, 0) == 0 {
+                        break; // drive pulled out
+                    }
+                    if n == 0 {
+                        continue; // buffer overflow: changes were lost, keep watching
+                    }
+                    let bytes = std::slice::from_raw_parts(storage.as_ptr() as *const u8, storage.len() * 4);
+                    let mut out = Vec::new();
+                    parse(&root, bytes, n as usize, &mut out);
+                    if !out.is_empty() {
+                        on_changes(out);
+                    }
+                }
+                CloseHandle(h);
+                SetEvent(closed as HANDLE);
+                // Waits for a running callback to return; it does once `closed` is set.
+                CM_Unregister_Notification(notify as HCMNOTIFICATION);
+                drop(Box::from_raw(ctx as *mut Ctx));
+                if let Ok(mut s) = slot.lock() {
+                    s.take();
+                }
+                CloseHandle(stop);
+                CloseHandle(closed as HANDLE);
+                CloseHandle(io);
+                on_exit();
+            });
+
+            Ok(Box::new(move || {
+                if let Ok(s) = stop_slot.lock() {
+                    if let Some(stop) = *s {
+                        SetEvent(stop as HANDLE);
+                    }
+                }
+            }))
+        }
+    }
+}
+
+pub use watch::{watch_drive, Stopper};

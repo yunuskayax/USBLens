@@ -49,6 +49,8 @@ pub struct Settings {
     pub new_keyboard_alert: bool,
     /// Keep UsbLens' own plug/unplug history.
     pub event_log: bool,
+    /// Log files written to / deleted from / renamed on USB drives.
+    pub file_log: bool,
     pub allowlist_enabled: bool,
     /// "warn" | "block"
     pub allowlist_action: String,
@@ -95,6 +97,7 @@ impl Default for Settings {
             security_alerts: true,
             new_keyboard_alert: true,
             event_log: true,
+            file_log: true,
             allowlist_enabled: false,
             allowlist_action: "warn".into(),
             allowlist_scope: "storage".into(),

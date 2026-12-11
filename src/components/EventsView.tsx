@@ -53,7 +53,7 @@ export function EventsView({ lang, events, enabled, query, onSelect, onExport, o
   ];
 
   return (
-    <div className="events">
+    <>
       <div className="events-bar">
         <div className="segmented small">
           {filters.map((f) => (
@@ -125,6 +125,6 @@ export function EventsView({ lang, events, enabled, query, onSelect, onExport, o
           </section>
         ))
       )}
-    </div>
+    </>
   );
 }

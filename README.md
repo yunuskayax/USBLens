@@ -40,6 +40,7 @@ ve sürücü harfleriyle listeler. Canlı takılma bildirimi verir ve adli bili�
 - **Canlı bildirim:** USB takılınca / çıkarılınca uygulama içi uyarı, Windows bildirimi ve sesli uyarı (kısa ton veya cihaz adını sesli okuma).
 - **Dışa aktarma:** HTML rapor (yazdır → PDF), CSV (Excel uyumlu, Türkçe karakterli) ve JSON. Rapora bilgisayar adı, kullanıcı, zaman damgası ve **SHA-256** özeti eklenir.
 - **Kopyalanabilir etiket:** Depolama aygıtları için `Kingston 64 GB USB Bellek (S.No: …)` gibi hazır etiket; şablon ayarlardan değiştirilebilir. "Tümünü kopyala" ile bütün bilgiler düz metin olarak panoya.
+- **Hız ve sahte bellek testi:** Gerçek yazma/okuma hızı; tam kapasite testi boş alanı test verisiyle doldurup geri okuyarak "64 GB yazıp 8 GB çıkan" sahte bellekleri ve arızalı sektörleri yakalar. Test dosyaları iş bitince silinir, mevcut dosyalara dokunulmaz.
 - **Gezgin sağ tık menüsü:** Bir USB sürücüye sağ tıklayınca **UsbLens ▸ Etiketi kopyala / Tüm bilgileri kopyala / UsbLens'te göster**. Pencere açılmadan kopyalar, yönetici izni gerekmez (Windows 11'de "Diğer seçenekleri göster" altında).
 - **Ayarlar:** Her zaman üstte, kapatınca sistem tepsisine küçült, Windows ile başlat, küçültülmüş başlat; depolama aygıtı takılınca uygulamayı öne getir / sürücüyü Gezgin'de aç; açılışta güncelleme denetimi.
 - Sistem tepsisi simgesi (Göster / Ayarlar / Çıkış), tek örnek çalışma.
@@ -53,6 +54,8 @@ ve sürücü harfleriyle listeler. Canlı takılma bildirimi verir ve adli bili�
 - **Yeni klavye uyarısı:** Bilgisayara ilk kez takılan klavyeler için uyarı (saldırı cihazları genelde sıradan bir klavye gibi görünür).
 - **Beyaz liste:** VID + PID (+ isteğe bağlı seri no) ile güvenilir cihaz listesi. Listede olmayan cihaz takılınca
   **uyar** veya **engelle** (cihazı devre dışı bırakır, yönetici yetkisi gerekir). Kapsam: yalnızca depolama veya tüm USB cihazları.
+- **USB yazma koruması:** Tek tıkla bütün USB bellekleri salt okunur yapar (Windows'un kendi `StorageDevicePolicies` ayarı; yönetici izni gerekir, bellek yeniden takılınca etkinleşir).
+- **Dosya etkinliği günlüğü:** USB belleğe yazılan, silinen ve adı değişen dosyaları zaman, cihaz ve kullanıcıyla kaydeder; CSV/JSON olarak dışa aktarılır. (USB'den bilgisayara yalnızca kopyalanan, yani okunan dosyaları Windows bildirmez; bunlar görünmez.)
 - **Olay günlüğü:** Windows yalnızca son takılma zamanını saklar; UsbLens her takma/çıkarmayı zaman, kullanıcı ve
   uyarılarla `%APPDATA%\com.yunus.usblens\events.jsonl` dosyasına yazar. CSV / JSON olarak dışa aktarılabilir.
 

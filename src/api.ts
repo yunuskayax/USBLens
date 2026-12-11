@@ -1,5 +1,5 @@
-import type { AllowEntry, ExportFormat, Lang, LogEvent, Settings, SystemInfo, UpdateInfo, UsbDevice, UsbEvent } from "./types";
-import { mockDevices, mockEvents, mockSystem } from "./mock";
+import type { AllowEntry, DiskTestPlan, DiskTestProgress, DiskTestResult, DownloadStats, ExportFormat, FileEvent, Lang, LogEvent, Settings, SystemInfo, UpdateInfo, UsbDevice, UsbEvent } from "./types";
+import { mockDevices, mockEvents, mockFileEvents, mockSystem } from "./mock";
 
 /** True inside the Tauri webview, false in a plain browser tab. */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -161,6 +161,7 @@ export const defaultSettings: Settings = {
   securityAlerts: true,
   newKeyboardAlert: true,
   eventLog: true,
+  fileLog: true,
   allowlistEnabled: false,
   allowlistAction: "warn",
   allowlistScope: "storage",
@@ -272,4 +273,135 @@ export async function exportEvents(format: "csv" | "json", lang: Lang, computerN
   if (!path) return null;
   await invoke("export_events", { path, format, lang });
   return path;
+}
+
+// ---------------------------------------------------------------- file activity
+
+export async function listFileEvents(limit = 5000): Promise<FileEvent[]> {
+  if (!inTauri) return structuredClone(mockFileEvents);
+  return invoke<FileEvent[]>("list_file_events", { limit });
+}
+
+export async function clearFileEvents(): Promise<void> {
+  if (!inTauri) {
+    mockFileEvents.length = 0;
+    return;
+  }
+  return invoke("clear_file_events");
+}
+
+export async function exportFileEvents(format: "csv" | "json", lang: Lang, computerName: string): Promise<string | null> {
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+  const fileName = `usblens-dosyalar-${computerName || "pc"}-${stamp}.${format}`;
+  if (!inTauri) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({ defaultPath: fileName, filters: [{ name: format.toUpperCase(), extensions: [format] }] });
+  if (!path) return null;
+  await invoke("export_file_events", { path, format, lang });
+  return path;
+}
+
+export async function onFileActivity(handler: () => void): Promise<() => void> {
+  if (!inTauri) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("file-activity", () => handler());
+}
+
+// ---------------------------------------------------------------- write protection
+
+let mockWriteProtect = false;
+
+export async function getWriteProtect(): Promise<boolean> {
+  if (!inTauri) return mockWriteProtect;
+  return invoke<boolean>("get_write_protect");
+}
+
+/** Needs admin rights ("ADMIN_REQUIRED" otherwise). Returns the new state. */
+export async function setWriteProtect(on: boolean): Promise<boolean> {
+  if (!inTauri) return (mockWriteProtect = on);
+  return invoke<boolean>("set_write_protect", { on });
+}
+
+// ---------------------------------------------------------------- speed / capacity test
+
+const mockFree = 57_300_000_000;
+let mockCancel = false;
+let mockTestProgress: ((p: DiskTestProgress) => void) | null = null;
+let mockTestDone: ((r: DiskTestResult) => void) | null = null;
+
+export async function diskTestPlan(drive: string): Promise<DiskTestPlan> {
+  if (!inTauri) return { drive, free: mockFree, quickBytes: 268_435_456, fullBytes: 57_281_142_784 };
+  return invoke<DiskTestPlan>("disk_test_plan", { drive });
+}
+
+export async function startDiskTest(drive: string, mode: "quick" | "full"): Promise<void> {
+  if (!inTauri) {
+    // Browser preview: a short simulated run (a fake 64 GB stick in full mode).
+    mockCancel = false;
+    const total = mode === "quick" ? 268_435_456 : 57_281_142_784;
+    const step = async (phase: "write" | "verify", speed: number) => {
+      for (let i = 1; i <= 12; i++) {
+        if (mockCancel) return false;
+        await new Promise((r) => setTimeout(r, 180));
+        mockTestProgress?.({ phase, done: (total * i) / 12, total, speed });
+      }
+      return true;
+    };
+    (async () => {
+      const ok = (await step("write", 18.4)) && (await step("verify", 92.7));
+      const bad = mode === "full" ? total - 7_900_000_000 : 0;
+      mockTestDone?.({
+        drive, mode, verdict: !ok ? "cancelled" : bad ? "bad" : "ok", writeSpeed: 18.4, readSpeed: 92.7,
+        tested: total, okBytes: total - bad, badBytes: bad, firstBad: bad ? 7_900_000_000 : null,
+        freeBefore: mockFree, error: null, seconds: 4.3,
+      });
+    })();
+    return;
+  }
+  return invoke("start_disk_test", { drive, mode });
+}
+
+export async function cancelDiskTest(): Promise<void> {
+  if (!inTauri) {
+    mockCancel = true;
+    return;
+  }
+  return invoke("cancel_disk_test");
+}
+
+export async function onDiskTest(onProgress: (p: DiskTestProgress) => void, onDone: (r: DiskTestResult) => void): Promise<() => void> {
+  if (!inTauri) {
+    mockTestProgress = onProgress;
+    mockTestDone = onDone;
+    return () => {
+      mockTestProgress = null;
+      mockTestDone = null;
+    };
+  }
+  const { listen } = await import("@tauri-apps/api/event");
+  const a = await listen<DiskTestProgress>("disk-test-progress", (e) => onProgress(e.payload));
+  const b = await listen<DiskTestResult>("disk-test-done", (e) => onDone(e.payload));
+  return () => {
+    a();
+    b();
+  };
+}
+
+// ---------------------------------------------------------------- download counter
+
+export async function downloadStats(): Promise<DownloadStats> {
+  if (!inTauri) {
+    const r = await fetch("https://api.github.com/repos/yunuskayax/USBLens/releases?per_page=100");
+    if (!r.ok) throw `STATS_FAILED:${r.status}`;
+    const list = (await r.json()) as { tag_name: string; published_at: string | null; draft: boolean; assets: { name: string; download_count: number }[] }[];
+    const releases = list
+      .filter((x) => !x.draft)
+      .map((x) => ({
+        tag: x.tag_name,
+        date: x.published_at,
+        count: x.assets.filter((a) => /\.(exe|msi)$/i.test(a.name)).reduce((n, a) => n + a.download_count, 0),
+      }));
+    return { total: releases.reduce((n, x) => n + x.count, 0), releases };
+  }
+  return invoke<DownloadStats>("download_stats");
 }

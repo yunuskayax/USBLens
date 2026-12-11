@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
 import type { Lang } from "../types";
 import { dict } from "../i18n";
-import { WEBSITE, appVersion, openUrl } from "../api";
+import { WEBSITE, appVersion, downloadStats, openUrl } from "../api";
 import { IconExternal, IconX } from "./Icons";
 
 export function AboutDialog({ lang, close, showNotes }: { lang: Lang; close: () => void; showNotes: () => void }) {
   const t = dict[lang];
   const [version, setVersion] = useState("…");
+  const [downloads, setDownloads] = useState<number | null | undefined>(undefined);
 
   useEffect(() => {
     appVersion().then(setVersion).catch(() => setVersion("—"));
+    downloadStats().then((s) => setDownloads(s.total)).catch(() => setDownloads(null));
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -41,6 +43,10 @@ export function AboutDialog({ lang, close, showNotes }: { lang: Lang; close: () 
                 · {t.releaseNotes}
               </button>
             </dd>
+          </div>
+          <div title={t.downloadsDesc}>
+            <dt>{t.downloads}</dt>
+            <dd>{downloads === undefined ? "…" : downloads === null ? "—" : downloads.toLocaleString(lang === "tr" ? "tr-TR" : "en-US")}</dd>
           </div>
           <div><dt>{t.developer}</dt><dd>Yunus Kaya</dd></div>
           <div>

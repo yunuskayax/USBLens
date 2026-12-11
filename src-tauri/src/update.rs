@@ -406,9 +406,107 @@ pub fn check(current: &str) -> Result<UpdateInfo, String> {
     Err(format!("UPDATE_FAILED:{}", errors.join(" | ")))
 }
 
+// ---------------------------------------------------------------- download counter
+
+const RELEASES_URL: &str = "https://api.github.com/repos/yunuskayax/USBLens/releases?per_page=100";
+
+#[derive(Debug, Deserialize)]
+struct CountAsset {
+    name: String,
+    #[serde(default)]
+    download_count: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CountRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<CountAsset>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseDownloads {
+    pub tag: String,
+    pub date: Option<String>,
+    pub count: u64,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadStats {
+    /// Installer downloads of every release (in-app updates included).
+    pub total: u64,
+    pub releases: Vec<ReleaseDownloads>,
+}
+
+fn stats_from(releases: Vec<CountRelease>) -> DownloadStats {
+    let releases: Vec<ReleaseDownloads> = releases
+        .into_iter()
+        .filter(|r| !r.draft)
+        .map(|r| ReleaseDownloads {
+            count: r
+                .assets
+                .iter()
+                .filter(|a| {
+                    let n = a.name.to_ascii_lowercase();
+                    n.ends_with(".exe") || n.ends_with(".msi")
+                })
+                .map(|a| a.download_count)
+                .sum(),
+            tag: r.tag_name,
+            date: r.published_at,
+        })
+        .collect();
+    DownloadStats { total: releases.iter().map(|r| r.count).sum(), releases }
+}
+
+/// Download counts from the GitHub Releases API (public, no token needed).
+pub fn download_stats(current: &str) -> Result<DownloadStats, String> {
+    let platform = agent(current);
+    let builtin: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .user_agent(format!("UsbLens/{current}"))
+        .build()
+        .into();
+    let mut errors = Vec::new();
+    for a in [&platform, &builtin] {
+        match a
+            .get(RELEASES_URL)
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|e| e.to_string())
+            .and_then(|mut r| r.body_mut().read_json::<Vec<CountRelease>>().map_err(|e| e.to_string()))
+        {
+            Ok(list) => return Ok(stats_from(list)),
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(format!("STATS_FAILED:{}", errors.join(" | ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sums_installer_downloads() {
+        let list: Vec<CountRelease> = serde_json::from_str(
+            r#"[{"tag_name":"v0.3.3","published_at":"2026-11-23T08:00:00Z","assets":[
+                  {"name":"UsbLens-setup.exe","download_count":14},{"name":"UsbLens_0.3.3_x64-setup.exe","download_count":1},
+                  {"name":"notes.txt","download_count":99}]},
+                {"tag_name":"v0.4.0","draft":true,"assets":[{"name":"UsbLens-setup.exe","download_count":5}]},
+                {"tag_name":"v0.2.3","assets":[{"name":"UsbLens.msi","download_count":2}]}]"#,
+        )
+        .unwrap();
+        let s = stats_from(list);
+        assert_eq!(s.total, 17);
+        assert_eq!(s.releases.len(), 2);
+        assert_eq!(s.releases[0].count, 15);
+    }
 
     #[test]
     fn compares_versions() {

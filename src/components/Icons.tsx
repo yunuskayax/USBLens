@@ -53,3 +53,6 @@ const kindPaths: Record<DeviceKind, React.ReactNode> = {
 };
 
 export const KindIcon = ({ kind, size }: { kind: DeviceKind; size?: number }) => svg(kindPaths[kind], size);
+export const IconGauge = ({ size }: P) => svg(<><path d="M4.9 19a9 9 0 1 1 14.2 0" /><path d="m12 13 4-5" /><circle cx="12" cy="13" r="1.5" /></>, size);
+export const IconLock = ({ size }: P) => svg(<><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>, size);
+export const IconFile = ({ size }: P) => svg(<><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6" /></>, size);

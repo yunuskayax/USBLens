@@ -72,6 +72,22 @@ export function SettingsDialog({ devices, settings: s, update, close, updateInfo
     devices[0];
   const previewLabel = sample ? deviceLabel(sample, s.copyTemplate, s.lang) : "—";
   const [phase, setPhase] = useState<UpdatePhase>({ kind: "idle" });
+  const [wp, setWp] = useState(false);
+  const [wpMsg, setWpMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [elevated, setElevated] = useState(true);
+  useEffect(() => {
+    api.getWriteProtect().then(setWp).catch(() => {});
+    api.systemInfo().then((x) => setElevated(x.elevated || !x.isWindows)).catch(() => {});
+  }, []);
+  const toggleWriteProtect = async (on: boolean) => {
+    try {
+      const now = await api.setWriteProtect(on);
+      setWp(now);
+      setWpMsg({ ok: true, text: now ? t.writeProtectOn : t.writeProtectOff });
+    } catch (e) {
+      setWpMsg({ ok: false, text: errorText(s.lang, e) });
+    }
+  };
   const busyUpdating = phase.kind !== "idle";
 
   const startUpdate = async (info: UpdateInfo) => {
@@ -219,6 +235,24 @@ export function SettingsDialog({ devices, settings: s, update, close, updateInfo
               <Toggle label={t.securityAlerts} desc={t.securityAlertsDesc} checked={s.securityAlerts} onChange={(securityAlerts) => update({ securityAlerts })} />
               <Toggle label={t.newKeyboardAlert} desc={t.newKeyboardAlertDesc} checked={s.newKeyboardAlert} onChange={(newKeyboardAlert) => update({ newKeyboardAlert })} />
               <Toggle label={t.eventLog} desc={t.eventLogDesc} checked={s.eventLog} onChange={(eventLog) => update({ eventLog })} />
+              <Toggle label={t.fileLog} desc={t.fileLogDesc} checked={s.fileLog} onChange={(fileLog) => update({ fileLog })} />
+
+              <h3 className="settings-sub">{t.writeProtectTitle}</h3>
+              <Toggle
+                label={t.writeProtect}
+                desc={`${t.writeProtectDesc}${elevated ? "" : " " + t.writeProtectAdmin}`}
+                checked={wp}
+                disabled={!elevated}
+                onChange={toggleWriteProtect}
+              />
+              {!elevated && (
+                <div className="update-actions" style={{ marginTop: 4 }}>
+                  <button className="btn" onClick={() => api.relaunchAsAdmin().catch(() => {})}>
+                    <IconShieldAlert size={15} /> {t.relaunchAdmin}
+                  </button>
+                </div>
+              )}
+              {wpMsg && <p className={wpMsg.ok ? "settings-note" : "settings-warn"}>{wpMsg.text}</p>}
 
               <h3 className="settings-sub">{t.allowlist}</h3>
               <Toggle label={t.allowlistEnabled} desc={t.allowlistDesc} checked={s.allowlistEnabled} onChange={(allowlistEnabled) => update({ allowlistEnabled })} />

@@ -2,7 +2,8 @@ import { useState } from "react";
 import type { Lang, UsbDevice } from "../types";
 import { dict, kindLabels } from "../i18n";
 import { formatDate } from "../format";
-import { IconCopy, IconEject, IconPower, IconShieldCheck, IconTrash, IconX, KindIcon } from "./Icons";
+import { IconCopy, IconEject, IconGauge, IconPower, IconShieldCheck, IconTrash, IconX, KindIcon } from "./Icons";
+import { DiskTestDialog } from "./DiskTest";
 import { RiskBox } from "./Security";
 import { brandOf, deviceLabel, detailsText, modelOf, nominalCapacity, usableCapacity } from "../label";
 
@@ -24,6 +25,7 @@ interface Props {
 export function DetailPanel({ lang, device: d, busy, onClose, onToggleEnabled, onEject, onUninstall, root, isAllowlisted, onToggleAllow, copyTemplate }: Props) {
   const t = dict[lang];
   const [copied, setCopied] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
 
   const copy = async (key: string, value: string) => {
     try {
@@ -69,6 +71,7 @@ export function DetailPanel({ lang, device: d, busy, onClose, onToggleEnabled, o
 
   return (
     <aside className="detail">
+      {testing && <DiskTestDialog lang={lang} device={d} close={() => setTesting(false)} />}
       <header className="detail-head">
         <span className={`kind-badge big k-${d.kind}`}>
           <KindIcon kind={d.kind} size={22} />
@@ -111,6 +114,11 @@ export function DetailPanel({ lang, device: d, busy, onClose, onToggleEnabled, o
         <button className="btn" disabled={busy || !d.connected} onClick={() => onEject(d)}>
           <IconEject size={15} /> {t.eject}
         </button>
+        {isStorage && d.connected && d.driveLetters.length > 0 && (
+          <button className="btn" disabled={busy} onClick={() => setTesting(true)}>
+            <IconGauge size={15} /> {t.diskTest}
+          </button>
+        )}
         <button className="btn danger" disabled={busy} onClick={() => onUninstall(d)}>
           <IconTrash size={15} /> {t.uninstall}
         </button>

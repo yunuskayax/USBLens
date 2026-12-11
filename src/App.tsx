@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import { dict, errorText, kindLabels, reasonText } from "./i18n";
 import { vidPid } from "./format";
-import type { ChangeEntry, LogEvent, DeviceKind, ExportFormat, Settings, SortKey, StatusFilter, SystemInfo, UpdateInfo, UsbDevice } from "./types";
+import type { ChangeEntry, FileEvent, LogEvent, DeviceKind, ExportFormat, Settings, SortKey, StatusFilter, SystemInfo, UpdateInfo, UsbDevice } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { DeviceTable } from "./components/DeviceTable";
 import { DetailPanel } from "./components/DetailPanel";
+import { FilesView } from "./components/FilesView";
 import { Timeline } from "./components/Timeline";
 import { ConfirmDialog, Toasts, type ConfirmState, type Toast } from "./components/Overlays";
 import { AboutDialog } from "./components/About";
@@ -13,7 +14,7 @@ import { SettingsDialog, type Section } from "./components/SettingsDialog";
 import { EventsView } from "./components/EventsView";
 import { CHANGELOG, WhatsNewDialog, versionGt } from "./components/Changelog";
 import { playUsbSound } from "./sound";
-import { IconClock, IconDownload, IconGlobe, IconInfo, IconList, IconMoon, IconRefresh, IconSearch, IconSettings, IconShield, IconSun, IconTable } from "./components/Icons";
+import { IconClock, IconDownload, IconGlobe, IconInfo, IconList, IconLock, IconMoon, IconRefresh, IconSearch, IconSettings, IconShield, IconSun, IconTable } from "./components/Icons";
 
 // localStorage can be missing or throw in some webview contexts.
 function load<T>(key: string, fallback: T): T {
@@ -79,6 +80,12 @@ export default function App() {
   const loadEvents = useCallback(() => {
     api.listEvents().then(setEvents).catch(() => {});
   }, []);
+  const [eventsTab, setEventsTab] = useState<"plug" | "files">("plug");
+  const [fileEvents, setFileEvents] = useState<FileEvent[]>([]);
+  const loadFileEvents = useCallback(() => {
+    api.listFileEvents().then(setFileEvents).catch(() => {});
+  }, []);
+  const [writeProtect, setWriteProtect] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; asc: boolean }>({ key: "lastArrival", asc: false });
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -151,6 +158,20 @@ export default function App() {
       toast({ kind: "error", title: dict[langRef.current].driveNotUsb.replace("{d}", `${letter}:`) });
     }
   }, [pendingDrive, loading, devices, toast]);
+
+  // File activity: reload when the tab is open and new entries arrive.
+  useEffect(() => {
+    if (view !== "events" || eventsTab !== "files") return;
+    loadFileEvents();
+    const un = api.onFileActivity(loadFileEvents);
+    return () => {
+      un.then((f) => f());
+    };
+  }, [view, eventsTab, loadFileEvents]);
+
+  useEffect(() => {
+    api.getWriteProtect().then(setWriteProtect).catch(() => {});
+  }, [settingsOpen]);
 
   // Initial load + system info.
   useEffect(() => {
@@ -455,6 +476,12 @@ export default function App() {
       </header>
 
       {sys && !sys.isWindows && <div className="banner">{t.demo}</div>}
+      {writeProtect && (
+        <div className="wp-banner">
+          <IconLock size={15} /> {t.writeProtectBanner}
+          <button className="link" onClick={() => openSettings({ section: "security" })}>{t.settings}</button>
+        </div>
+      )}
 
       <div className="body">
         <Sidebar
@@ -474,29 +501,65 @@ export default function App() {
           {loading && devices.length === 0 ? (
             <div className="empty">{t.loading}</div>
           ) : view === "events" ? (
-            <EventsView
-              lang={lang}
-              events={events}
-              enabled={settings.eventLog}
-              query={query}
-              onSelect={(id) => setSelected(devices.some((d) => d.instanceId === id) ? id : null)}
-              onExport={async (format) => {
-                try {
-                  const path = await api.exportEvents(format, lang, sys?.computerName ?? "");
-                  if (path) toast({ kind: "ok", title: t.exported, body: path });
-                } catch (e) {
-                  toast({ kind: "error", title: errorText(lang, e) });
+            <div className="events">
+              <div className="events-tabs">
+                <button className={eventsTab === "plug" ? "on" : ""} onClick={() => setEventsTab("plug")}>
+                  {t.tabPlug}
+                </button>
+                <button className={eventsTab === "files" ? "on" : ""} onClick={() => setEventsTab("files")}>
+                  {t.tabFiles}
+                </button>
+              </div>
+              {eventsTab === "plug" ? (
+              <EventsView
+                lang={lang}
+                events={events}
+                enabled={settings.eventLog}
+                query={query}
+                onSelect={(id) => setSelected(devices.some((d) => d.instanceId === id) ? id : null)}
+                onExport={async (format) => {
+                  try {
+                    const path = await api.exportEvents(format, lang, sys?.computerName ?? "");
+                    if (path) toast({ kind: "ok", title: t.exported, body: path });
+                  } catch (e) {
+                    toast({ kind: "error", title: errorText(lang, e) });
+                  }
+                }}
+                onClear={() =>
+                  setConfirm({
+                    title: t.clearLogTitle,
+                    body: t.clearLogBody,
+                    danger: true,
+                    onConfirm: () => api.clearEvents().then(loadEvents).catch((e) => toast({ kind: "error", title: errorText(lang, e) })),
+                  })
                 }
-              }}
-              onClear={() =>
-                setConfirm({
-                  title: t.clearLogTitle,
-                  body: t.clearLogBody,
-                  danger: true,
-                  onConfirm: () => api.clearEvents().then(loadEvents).catch((e) => toast({ kind: "error", title: errorText(lang, e) })),
-                })
-              }
-            />
+              />
+              ) : (
+                <FilesView
+                  lang={lang}
+                  events={fileEvents}
+                  enabled={settings.fileLog}
+                  query={query}
+                  onSelect={(id) => setSelected(devices.some((d) => d.instanceId === id) ? id : null)}
+                  onExport={async (format) => {
+                    try {
+                      const path = await api.exportFileEvents(format, lang, sys?.computerName ?? "");
+                      if (path) toast({ kind: "ok", title: t.exported, body: path });
+                    } catch (e) {
+                      toast({ kind: "error", title: errorText(lang, e) });
+                    }
+                  }}
+                  onClear={() =>
+                    setConfirm({
+                      title: t.clearFilesTitle,
+                      body: t.clearFilesBody,
+                      danger: true,
+                      onConfirm: () => api.clearFileEvents().then(loadFileEvents).catch((e) => toast({ kind: "error", title: errorText(lang, e) })),
+                    })
+                  }
+                />
+              )}
+            </div>
           ) : view === "table" ? (
             <DeviceTable lang={lang} devices={filtered} selected={selected} onSelect={setSelected} sort={sort} setSort={setSort} flash={flash} />
           ) : (

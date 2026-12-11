@@ -134,6 +134,7 @@
       </a>
     </div>
     <p class="meta" data-i="meta">Kurulum yönetici izni istemez · Türkçe ve İngilizce arayüz · MIT lisansı</p>
+    <p class="meta dl-count" hidden></p>
     <div class="shot"><div class="bar"><i></i><i></i><i></i></div><img src="assets/screens/main-dark.png" alt="UsbLens" /></div>
   </div>
 </header>
@@ -273,8 +274,30 @@
     document.documentElement.lang = lang;
     document.title = titles[lang];
     document.getElementById("lang").textContent = lang === "en" ? "TR" : "EN";
+    showCount();
     try { localStorage.setItem("usblens.site.lang", lang); } catch {}
   }
+  // Total installer downloads of every release (GitHub counts in-app updates too).
+  let downloads = null;
+  function showCount() {
+    const el = document.querySelector(".dl-count");
+    if (!el || downloads == null) return;
+    const en = document.documentElement.lang === "en";
+    el.textContent = en ? `Downloaded ${downloads.toLocaleString("en-US")} times` : `${downloads.toLocaleString("tr-TR")} kez indirildi`;
+    el.hidden = false;
+  }
+  fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`)
+    .then((r) => (r.ok ? r.json() : Promise.reject()))
+    .then((list) => {
+      downloads = list
+        .filter((r) => !r.draft)
+        .flatMap((r) => r.assets || [])
+        .filter((a) => /\.(exe|msi)$/i.test(a.name))
+        .reduce((n, a) => n + a.download_count, 0);
+      showCount();
+    })
+    .catch(() => {});
+
   let lang = "tr";
   try { lang = localStorage.getItem("usblens.site.lang") || (navigator.language.startsWith("tr") ? "tr" : "en"); } catch {}
   if (lang === "en") setLang("en");

@@ -84,6 +84,56 @@ export interface LogEvent {
   blockError: string | null;
 }
 
+export type FileAction = "added" | "modified" | "removed" | "renamed";
+
+export interface FileEvent {
+  at: string;
+  action: FileAction;
+  path: string;
+  oldPath: string | null;
+  size: number | null;
+  isDir: boolean;
+  drive: string;
+  instanceId: string;
+  deviceName: string;
+  user: string;
+}
+
+export interface DiskTestPlan {
+  drive: string;
+  free: number;
+  quickBytes: number;
+  fullBytes: number;
+}
+
+export interface DiskTestProgress {
+  phase: "write" | "verify";
+  done: number;
+  total: number;
+  /** MB/s */
+  speed: number;
+}
+
+export interface DiskTestResult {
+  drive: string;
+  mode: "quick" | "full";
+  verdict: "ok" | "bad" | "error" | "cancelled";
+  writeSpeed: number;
+  readSpeed: number;
+  tested: number;
+  okBytes: number;
+  badBytes: number;
+  firstBad: number | null;
+  freeBefore: number;
+  error: string | null;
+  seconds: number;
+}
+
+export interface DownloadStats {
+  total: number;
+  releases: { tag: string; date: string | null; count: number }[];
+}
+
 export interface SystemInfo {
   isWindows: boolean;
   elevated: boolean;
@@ -132,6 +182,7 @@ export interface Settings {
   securityAlerts: boolean;
   newKeyboardAlert: boolean;
   eventLog: boolean;
+  fileLog: boolean;
   allowlistEnabled: boolean;
   allowlistAction: "warn" | "block";
   allowlistScope: "storage" | "all";

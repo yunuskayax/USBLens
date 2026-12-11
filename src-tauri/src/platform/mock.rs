@@ -120,3 +120,28 @@ pub fn copy_text(text: &str) -> Result<(), String> {
 pub fn message_box(title: &str, text: &str, _warning: bool) {
     eprintln!("{title}: {text}");
 }
+
+static WRITE_PROTECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn write_protect() -> bool {
+    WRITE_PROTECT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_write_protect(on: bool) -> Result<(), String> {
+    WRITE_PROTECT.store(on, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+pub type Stopper = Box<dyn Fn() + Send + Sync>;
+
+pub fn free_space(_root: &str) -> Option<u64> {
+    None
+}
+
+pub fn watch_drive(
+    _letter: &str,
+    _on_changes: Box<dyn Fn(Vec<crate::files::RawChange>) + Send>,
+    _on_exit: Box<dyn FnOnce() + Send>,
+) -> Result<Stopper, String> {
+    Err(NOT_WINDOWS.into())
+}

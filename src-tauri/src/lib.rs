@@ -1,17 +1,23 @@
+mod disktest;
 mod events;
 mod export;
+mod files;
 mod label;
 mod model;
 mod platform;
 mod security;
 mod settings;
 mod update;
+mod watcher;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use events::{EventLog, LogEvent};
+use events::{EventLog, JsonlLog, LogEvent};
+use files::FileEvent;
+use watcher::FileWatch;
 use model::{DeviceKind, RiskLevel, SystemInfo, UsbDevice, UsbEvent};
 use settings::{Settings, SettingsStore};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -174,6 +180,141 @@ async fn export_events(app: AppHandle, path: String, format: String, lang: Strin
     .await
 }
 
+// ---------------------------------------------------------------- file activity
+
+type FileLog = JsonlLog<FileEvent>;
+
+/// Re-check which USB drive letters need a watcher (after plug/unplug, settings change).
+fn sync_file_watch(app: &AppHandle) {
+    let s = app.state::<SettingsStore>().get();
+    let list = if s.file_log {
+        platform::list_devices().map(model::group_children).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    app.state::<FileWatch>().sync(&list, s.file_log);
+}
+
+#[tauri::command]
+async fn list_file_events(app: AppHandle, limit: Option<usize>) -> Result<Vec<FileEvent>, String> {
+    blocking(move || Ok(app.state::<FileLog>().list(limit.unwrap_or(5000)))).await
+}
+
+#[tauri::command]
+async fn clear_file_events(app: AppHandle) -> Result<(), String> {
+    blocking(move || app.state::<FileLog>().clear()).await
+}
+
+#[tauri::command]
+async fn export_file_events(app: AppHandle, path: String, format: String, lang: String) -> Result<(), String> {
+    blocking(move || {
+        let list = app.state::<FileLog>().list(usize::MAX);
+        let content = match format.as_str() {
+            "csv" => files::to_csv(&list, &lang),
+            "json" => serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?,
+            other => return Err(format!("unknown format: {other}")),
+        };
+        std::fs::write(&path, content).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- write protection
+
+#[tauri::command]
+fn get_write_protect() -> bool {
+    platform::write_protect()
+}
+
+#[tauri::command]
+async fn set_write_protect(on: bool) -> Result<bool, String> {
+    blocking(move || {
+        platform::set_write_protect(on)?;
+        Ok(platform::write_protect())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- speed / capacity test
+
+#[derive(Default)]
+struct DiskTest {
+    running: AtomicBool,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskTestPlan {
+    drive: String,
+    free: u64,
+    quick_bytes: u64,
+    full_bytes: u64,
+}
+
+fn usb_drive_root(drive: &str) -> Result<(String, String), String> {
+    let list = platform::list_devices().map(model::group_children)?;
+    let d = label::find_by_drive(&list, drive).ok_or("NOT_USB_DRIVE")?;
+    let letter = drive.trim().chars().next().map(|c| c.to_ascii_uppercase()).ok_or("NOT_USB_DRIVE")?;
+    Ok((format!("{letter}:\\"), d.name.clone()))
+}
+
+/// Free space and test sizes, shown before starting.
+#[tauri::command]
+async fn disk_test_plan(drive: String) -> Result<DiskTestPlan, String> {
+    blocking(move || {
+        let (root, _) = usb_drive_root(&drive)?;
+        let free = platform::free_space(&root).ok_or("NO_FREE_SPACE_INFO")?;
+        Ok(DiskTestPlan {
+            drive: root[..2].to_string(),
+            free,
+            quick_bytes: disktest::planned_bytes(disktest::Mode::Quick, free),
+            full_bytes: disktest::planned_bytes(disktest::Mode::Full, free),
+        })
+    })
+    .await
+}
+
+/// Starts the test in the background. Progress: "disk-test-progress", result: "disk-test-done".
+#[tauri::command]
+async fn start_disk_test(app: AppHandle, drive: String, mode: disktest::Mode) -> Result<(), String> {
+    let (root, _) = blocking({
+        let drive = drive.clone();
+        move || usb_drive_root(&drive)
+    })
+    .await?;
+    let free = platform::free_space(&root).ok_or("NO_FREE_SPACE_INFO")?;
+    let state = app.state::<DiskTest>();
+    if state.running.swap(true, Ordering::SeqCst) {
+        return Err("TEST_RUNNING".into());
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    let cancel = state.cancel.clone();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let progress_handle = handle.clone();
+        let result = disktest::run(std::path::Path::new(&root), &root[..2], mode, free, &cancel, |p| {
+            let _ = progress_handle.emit("disk-test-progress", p);
+        });
+        handle.state::<DiskTest>().running.store(false, Ordering::SeqCst);
+        let _ = handle.emit("disk-test-done", result);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_disk_test(state: State<'_, DiskTest>) {
+    state.cancel.store(true, Ordering::SeqCst);
+}
+
+// ---------------------------------------------------------------- download counter
+
+#[tauri::command]
+async fn download_stats(app: AppHandle) -> Result<update::DownloadStats, String> {
+    let current = app.package_info().version.to_string();
+    blocking(move || update::download_stats(&current)).await
+}
+
 /// The drive chosen with "UsbLens'te göster" when the app was not running yet.
 #[tauri::command]
 fn take_pending_drive(pending: State<'_, PendingDrive>) -> Option<String> {
@@ -307,6 +448,11 @@ fn apply_settings(app: &AppHandle, s: &Settings, previous: Option<&Settings>) {
         .unwrap_or(true)
     {
         register_context_menu(s);
+    }
+
+    if previous.map(|p| p.file_log != s.file_log).unwrap_or(false) {
+        let handle = app.clone();
+        std::thread::spawn(move || sync_file_watch(&handle));
     }
 
     if previous.map(|p| p.lang != s.lang).unwrap_or(true) {
@@ -494,6 +640,15 @@ pub fn run() {
             app.manage(store);
             let data_dir = app.path().app_data_dir()?;
             app.manage(EventLog::new(data_dir.join("events.jsonl")));
+            app.manage(FileLog::with_limits(data_dir.join("files.jsonl"), 50_000, 40_000));
+            app.manage(DiskTest::default());
+            let flush_handle = app.handle().clone();
+            app.manage(FileWatch::new(move |events| {
+                if let Err(e) = flush_handle.state::<FileLog>().append_many(&events) {
+                    eprintln!("file log: {e}");
+                }
+                let _ = flush_handle.emit("file-activity", events.len());
+            }));
             let args: Vec<String> = std::env::args().collect();
             let show_drive = arg_value(&args, SHOW_DRIVE_ARG);
             app.manage(PendingDrive(Mutex::new(show_drive.clone())));
@@ -517,10 +672,22 @@ pub fn run() {
                 }
             }
 
+            let watch_handle = handle.clone();
+            std::thread::spawn(move || sync_file_watch(&watch_handle));
+
             let monitor_handle = handle.clone();
             if let Err(e) = platform::start_monitor(move |event| {
                 let event = process_usb_event(&monitor_handle, event);
                 on_usb_event(&monitor_handle, &event);
+                sync_file_watch(&monitor_handle);
+                if event.action == "arrival" {
+                    // Drive letters can show up a few seconds after the device.
+                    let h = monitor_handle.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(4));
+                        sync_file_watch(&h);
+                    });
+                }
                 let _ = monitor_handle.emit("usb-event", event);
             }) {
                 eprintln!("USB monitor could not start: {e}");
@@ -555,6 +722,15 @@ pub fn run() {
             clear_events,
             export_events,
             take_pending_drive,
+            list_file_events,
+            clear_file_events,
+            export_file_events,
+            get_write_protect,
+            set_write_protect,
+            disk_test_plan,
+            start_disk_test,
+            cancel_disk_test,
+            download_stats,
         ])
         .run(tauri::generate_context!())
         .expect("error while running UsbLens");

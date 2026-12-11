@@ -1,5 +1,31 @@
 [
   {
+    "version": "0.4.0",
+    "date": "2026-12-11",
+    "items": [
+      {
+        "type": "new",
+        "tr": "Hız ve sahte bellek testi: belleğin gerçek yazma/okuma hızını ölçer; tam kapasite testi boş alanı doldurup doğrulayarak kapasitesi şişirilmiş sahte ve arızalı bellekleri yakalar (mevcut dosyalara dokunmaz)",
+        "en": "Speed & fake drive test: measures real write/read speed; the full capacity test fills and verifies free space to catch fake (inflated) and faulty drives (existing files are untouched)"
+      },
+      {
+        "type": "new",
+        "tr": "Dosya etkinliği günlüğü: USB belleklere yazılan, silinen ve adı değişen dosyalar zaman, cihaz ve kullanıcıyla kaydedilir (Olaylar → Dosya etkinliği, CSV/JSON dışa aktarma)",
+        "en": "File activity log: files written to, deleted from and renamed on USB drives are logged with time, device and user (Events → File activity, CSV/JSON export)"
+      },
+      {
+        "type": "new",
+        "tr": "USB yazma koruması: tek tıkla tüm USB bellekleri salt okunur yapın (Ayarlar → Güvenlik, yönetici izni gerekir)",
+        "en": "USB write protection: make every USB drive read-only with one click (Settings → Security, needs admin rights)"
+      },
+      {
+        "type": "new",
+        "tr": "Hakkında ekranında toplam indirme sayısı",
+        "en": "Total download count in the About dialog"
+      }
+    ]
+  },
+  {
     "version": "0.3.3",
     "date": "2026-11-23",
     "items": [

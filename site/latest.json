@@ -1,7 +1,7 @@
 {
-  "version": "0.3.3",
-  "date": "2026-11-23",
+  "version": "0.4.0",
+  "date": "2026-12-11",
   "url": "https://github.com/yunuskayax/USBLens/releases/latest/download/UsbLens-setup.exe",
   "page": "https://usblens.com",
-  "notes": "Gezgin sağ tık menüsü: USB sürücüye sağ tıklayıp etiketi kopyalama."
+  "notes": "USB yazma koruması, dosya etkinliği günlüğü, hız ve sahte bellek testi."
 }

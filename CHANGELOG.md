@@ -2,6 +2,22 @@
 
 Bu dosya `src/changelog.json` dosyasından üretilir (`node scripts/changelog.mjs md`).
 
+## 0.4.0 — 2026-12-11
+
+- **Yeni:** Hız ve sahte bellek testi: belleğin gerçek yazma/okuma hızını ölçer; tam kapasite testi boş alanı doldurup doğrulayarak kapasitesi şişirilmiş sahte ve arızalı bellekleri yakalar (mevcut dosyalara dokunmaz)
+- **Yeni:** Dosya etkinliği günlüğü: USB belleklere yazılan, silinen ve adı değişen dosyalar zaman, cihaz ve kullanıcıyla kaydedilir (Olaylar → Dosya etkinliği, CSV/JSON dışa aktarma)
+- **Yeni:** USB yazma koruması: tek tıkla tüm USB bellekleri salt okunur yapın (Ayarlar → Güvenlik, yönetici izni gerekir)
+- **Yeni:** Hakkında ekranında toplam indirme sayısı
+
+<details><summary>English</summary>
+
+- **New:** Speed & fake drive test: measures real write/read speed; the full capacity test fills and verifies free space to catch fake (inflated) and faulty drives (existing files are untouched)
+- **New:** File activity log: files written to, deleted from and renamed on USB drives are logged with time, device and user (Events → File activity, CSV/JSON export)
+- **New:** USB write protection: make every USB drive read-only with one click (Settings → Security, needs admin rights)
+- **New:** Total download count in the About dialog
+
+</details>
+
 ## 0.3.3 — 2026-11-23
 
 - **Yeni:** Gezgin sağ tık menüsü: bir USB sürücüye sağ tıklayınca "UsbLens ▸ Etiketi kopyala / Tüm bilgileri kopyala / UsbLens'te göster"

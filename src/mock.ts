@@ -1,4 +1,4 @@
-import type { LogEvent, Security, SystemInfo, UsbDevice } from "./types";
+import type { FileEvent, LogEvent, Security, SystemInfo, UsbDevice } from "./types";
 
 // Used when the UI runs in a plain browser (`npm run dev`) instead of Tauri.
 const base = {
@@ -78,3 +78,16 @@ export const mockSystem: SystemInfo = {
   userName: "demo",
   os: "browser",
 };
+
+const today = new Date();
+const at = (minAgo: number) => new Date(today.getTime() - minAgo * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+const sandisk = { drive: "E:", instanceId: "USB\\VID_0781&PID_5567\\4C530001234567", deviceName: "SanDisk Cruzer Blade", user: "yunus" };
+
+export const mockFileEvents: FileEvent[] = [
+  { at: at(3), action: "added", path: "E:\\Raporlar\\2026-Kasım-satış.xlsx", oldPath: null, size: 482_133, isDir: false, ...sandisk },
+  { at: at(3), action: "added", path: "E:\\Raporlar", oldPath: null, size: null, isDir: true, ...sandisk },
+  { at: at(9), action: "modified", path: "E:\\Notlar\\toplantı.docx", oldPath: null, size: 38_912, isDir: false, ...sandisk },
+  { at: at(14), action: "renamed", path: "E:\\Fotoğraflar\\tatil-2026.zip", oldPath: "E:\\Fotoğraflar\\Yeni klasör.zip", size: 1_204_551_221, isDir: false, ...sandisk },
+  { at: at(26), action: "removed", path: "E:\\eski-yedek.bak", oldPath: null, size: null, isDir: false, ...sandisk },
+  { at: at(60 * 26), action: "added", path: "F:\\setup.exe", oldPath: null, size: 2_811_904, isDir: false, drive: "F:", instanceId: "USB\\VID_1234&PID_ABCD\\0123456789", deviceName: "USB Composite Device", user: "yunus" },
+];

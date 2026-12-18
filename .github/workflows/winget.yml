@@ -1,0 +1,58 @@
+name: winget
+
+# After a release's installers are built and attached (the "build" workflow),
+# open a pull request to microsoft/winget-pkgs with the new version, so
+# `winget upgrade UsbLens` picks it up.
+#
+# One-time setup (see docs/WINGET.md):
+#   1. The first version must already be in winget (manual PR).
+#   2. Fork https://github.com/microsoft/winget-pkgs to your account.
+#   3. Add a classic token with the "public_repo" scope as the repository secret WINGET_TOKEN.
+# Without the secret this workflow does nothing.
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release etiketi (ör. v0.4.1)"
+        required: true
+
+jobs:
+  winget:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check token
+        id: token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "WINGET_TOKEN secret is not set; skipping."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Release tag
+        if: steps.token.outputs.ok == 'true'
+        id: tag
+        run: |
+          TAG="${{ github.event.inputs.tag || github.event.workflow_run.head_branch }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Release: $TAG"
+
+      - name: Submit to winget-pkgs
+        if: steps.token.outputs.ok == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: YunusKaya.UsbLens
+          release-tag: ${{ steps.tag.outputs.tag }}
+          # Versioned file name; the stable UsbLens-setup.exe copy is skipped.
+          installers-regex: '_x64-setup\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
